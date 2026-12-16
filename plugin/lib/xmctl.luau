@@ -50,15 +50,18 @@ function M.summary(snapshot)
 	local device = state and state.device
 	local connected = device ~= nil and device.connected == true
 	local link = state and state.link or "closed"
+	-- Turned off with `xmctl disable`: the daemon refuses to open the channel.
+	local disabled = state ~= nil and state.disabled == true
 	return {
 		snapshot = snapshot,
 		state = state,
 		device = device,
 		connected = connected,
 		link = link,
+		disabled = disabled,
 		-- A busy channel belongs to another app and commands would only fail; an
 		-- opening one is still being set up.
-		usable = connected and link ~= "busy" and link ~= "opening",
+		usable = connected and not disabled and link ~= "busy" and link ~= "opening",
 		mode = state and state.noise and state.noise.mode,
 	}
 end
@@ -92,6 +95,9 @@ function M.status(summary)
 	end
 	if state.daemon == false then
 		return noctalia.tr("status.no_daemon"), "error"
+	end
+	if summary.disabled then
+		return noctalia.tr("status.disabled"), "muted"
 	end
 	if summary.device == nil then
 		return noctalia.tr("status.no_device"), "muted"

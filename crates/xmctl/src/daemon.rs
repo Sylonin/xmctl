@@ -134,11 +134,18 @@ pub async fn run(options: Options) -> Result<()> {
     let session = Session::new()
         .await
         .context("cannot reach BlueZ over D-Bus")?;
+    let cache_dir = cache_dir();
+    let disabled = cache_dir
+        .as_deref()
+        .is_some_and(|dir| disabled_path(dir).exists());
     let daemon = Arc::new(Daemon {
         session,
         options,
         shared: Arc::new(Shared {
-            state: watch::Sender::new(State::empty()),
+            state: watch::Sender::new(State {
+                disabled,
+                ..State::empty()
+            }),
             monitor: broadcast::Sender::new(256),
         }),
         slot: Mutex::new(Slot {
@@ -147,7 +154,7 @@ pub async fn run(options: Options) -> Result<()> {
             holds: 0,
         }),
         wake: Notify::new(),
-        cache_dir: cache_dir(),
+        cache_dir,
     });
     tokio::spawn(daemon.clone().follow_bluez());
     tokio::spawn(daemon.clone().close_when_idle());
@@ -326,10 +333,14 @@ impl Daemon {
             if let Some(settings) = settings {
                 *s = State {
                     settings,
+                    disabled: s.disabled,
                     ..State::empty()
                 };
             } else if device.is_none() {
-                *s = State::empty();
+                *s = State {
+                    disabled: s.disabled,
+                    ..State::empty()
+                };
             } else if !connected {
                 s.forget_connection();
             }
@@ -369,6 +380,9 @@ impl Daemon {
     async fn open(&self) -> Result<Conn> {
         let address = {
             let state = self.shared.state.borrow();
+            if state.disabled {
+                bail!("xmctl is turned off; run `xmctl enable` to use the earbuds again");
+            }
             match &state.device {
                 None => bail!("no Sony earbuds are paired"),
                 Some(d) if !d.connected => bail!("the earbuds are not connected"),
@@ -461,6 +475,36 @@ impl Daemon {
         Ok(())
     }
 
+    /// Turns the daemon off or on. While off it closes the control channel and never opens it, so
+    /// other devices and apps can hold it.
+    async fn set_disabled(&self, disabled: bool) {
+        // Published first, so a request that is opening the channel cannot leave it open.
+        self.shared.state.send_if_modified(|s| {
+            let changed = s.disabled != disabled;
+            s.disabled = disabled;
+            changed
+        });
+        if disabled {
+            let mut slot = self.slot.lock().await;
+            self.close(&mut slot);
+        }
+        let Some(dir) = self.cache_dir.as_deref() else {
+            return;
+        };
+        let path = disabled_path(dir);
+        let saved = if disabled {
+            std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, b""))
+        } else {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        };
+        if let Err(e) = saved {
+            eprintln!("saving {}: {e}", path.display());
+        }
+    }
+
     async fn set(&self, change: Change) -> Result<()> {
         let mut slot = self.open_slot().await?;
         let caps = self.shared.state.borrow().settings.caps.clone();
@@ -501,6 +545,12 @@ impl Daemon {
                 let _ = write.write_all(&json_line(&outcome)).await;
             }
             Request::Monitor => self.monitor(write, lines).await,
+            Request::Enable | Request::Disable => {
+                self.set_disabled(matches!(request, Request::Disable)).await;
+                let _ = write
+                    .write_all(&json_line(&Outcome::from_result(Ok(()))))
+                    .await;
+            }
         }
     }
 
@@ -646,6 +696,11 @@ fn cache_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
     Some(base.join("xmctl"))
+}
+
+/// Exists while the daemon is turned off, so it stays off across restarts.
+fn disabled_path(cache_dir: &Path) -> PathBuf {
+    cache_dir.join("disabled")
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {

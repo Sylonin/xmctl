@@ -16,6 +16,7 @@
     "waiting": "Waiting for xmctl",
     "unavailable": "xmctl unavailable: {reason}",
     "no_daemon": "The xmctl daemon is not running",
+    "disabled": "Turned off: not connecting to the earbuds",
     "no_device": "No paired Sony earbuds",
     "disconnected": "Not connected",
     "open": "Control channel open",
@@ -69,7 +70,12 @@
   },
   "action": {
     "refresh": "Read the earbuds again",
+    "disable": "Turn off: stop connecting to the earbuds",
+    "enable": "Turn on",
     "close": "Close"
+  },
+  "disabled": {
+    "text": "xmctl does not open the earbuds' control channel while it is off, so your phone and other apps can use it. Bluetooth audio is not affected."
   },
   "shortcut": {
     "idle": "Earbuds",

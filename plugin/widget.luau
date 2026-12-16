@@ -70,7 +70,7 @@ local function tooltipRows(summary)
 		table.insert(rows, { key = noctalia.tr("tooltip.battery"), value = percent(summary.device.bluez_battery) })
 	end
 
-	if summary.mode ~= nil then
+	if summary.mode ~= nil and not summary.disabled then
 		table.insert(rows, { key = noctalia.tr("tooltip.noise"), value = xmctl.modeLabel(summary.mode) })
 	end
 	table.insert(rows, { key = noctalia.tr("tooltip.status"), value = status })
@@ -94,8 +94,14 @@ local function render()
 		return
 	end
 
-	barWidget.setGlyph(xmctl.modeGlyph(summary.mode))
-	barWidget.setGlyphColor(MODE_COLORS[summary.mode] or "on_surface")
+	if summary.disabled then
+		-- The cached mode may be stale while xmctl is turned off.
+		barWidget.setGlyph("headphones")
+		barWidget.setGlyphColor("on_surface_variant")
+	else
+		barWidget.setGlyph(xmctl.modeGlyph(summary.mode))
+		barWidget.setGlyphColor(MODE_COLORS[summary.mode] or "on_surface")
+	end
 
 	local level = xmctl.barLevel(summary)
 	if level == nil then

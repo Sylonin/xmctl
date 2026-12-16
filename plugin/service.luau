@@ -5,6 +5,7 @@
 --   noctalia msg plugin syl/xmctl:service all cycle
 --   noctalia msg plugin syl/xmctl:service all set-noise nc|ambient|off
 --   noctalia msg plugin syl/xmctl:service all refresh
+--   noctalia msg plugin syl/xmctl:service all enable|disable
 --
 -- The service defines no onConfigChanged, so a changed `command` setting makes
 -- the host restart it, which also ends the old watch process.
@@ -103,6 +104,8 @@ function onIpc(event, payload)
 		end
 	elseif event == "refresh" then
 		xmctl.run({ "refresh" })
+	elseif event == "enable" or event == "disable" then
+		xmctl.run({ event })
 	else
 		noctalia.log("unknown IPC event: " .. tostring(event))
 	end

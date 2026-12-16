@@ -49,6 +49,11 @@ enum Command {
     },
     /// Hold the control channel and print every frame, with the gesture log on.
     Monitor,
+    /// Close the control channel and keep it closed until `xmctl enable`, so other devices and apps
+    /// can use it. Lasts across restarts.
+    Disable,
+    /// Let xmctl open the control channel again after `xmctl disable`.
+    Enable,
 }
 
 #[derive(Subcommand)]
@@ -116,6 +121,8 @@ async fn main() -> ExitCode {
         Command::Refresh => client::refresh().await,
         Command::Set { setting } => client::set(setting.into()).await,
         Command::Monitor => client::monitor().await,
+        Command::Disable => client::enable(false).await,
+        Command::Enable => client::enable(true).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

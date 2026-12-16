@@ -22,6 +22,11 @@ pub enum Request {
     Set { change: Change },
     /// An [`Outcome`], then [`MonitorLine`]s while the client stays connected.
     Monitor,
+    /// Let the daemon open the control channel again. Answered with an [`Outcome`].
+    Enable,
+    /// Close the control channel and keep it closed until [`Request::Enable`]. Answered with an
+    /// [`Outcome`].
+    Disable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -11,6 +11,9 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub struct State {
     pub v: u32,
     pub daemon: bool,
+    /// Set by `xmctl disable`: the daemon keeps the control channel closed.
+    #[serde(default)]
+    pub disabled: bool,
     pub device: Option<Device>,
     pub link: Link,
     pub link_error: Option<String>,
@@ -32,6 +35,7 @@ impl State {
         Self {
             v: SCHEMA_VERSION,
             daemon: true,
+            disabled: false,
             device: None,
             link: Link::Closed,
             link_error: None,
@@ -320,6 +324,7 @@ mod tests {
         for key in [
             "v",
             "daemon",
+            "disabled",
             "device",
             "link",
             "link_error",
@@ -334,7 +339,7 @@ mod tests {
         ] {
             assert!(keys.contains(&key.to_owned()), "missing {key}");
         }
-        assert_eq!(keys.len(), 13);
+        assert_eq!(keys.len(), 14);
     }
 
     #[test]

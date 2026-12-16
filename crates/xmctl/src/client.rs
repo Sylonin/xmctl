@@ -63,6 +63,15 @@ pub async fn set(change: Change) -> Result<()> {
     Client::send(Request::Set { change }).await?.outcome().await
 }
 
+pub async fn enable(on: bool) -> Result<()> {
+    let request = if on {
+        Request::Enable
+    } else {
+        Request::Disable
+    };
+    Client::send(request).await?.outcome().await
+}
+
 pub async fn monitor() -> Result<()> {
     let mut client = Client::send(Request::Monitor).await?;
     client.outcome().await?;
@@ -122,6 +131,9 @@ fn describe(s: &State, now: u64) -> String {
         "not connected"
     };
     let _ = writeln!(out, "{name} ({}), {connection}", device.address);
+    if s.disabled {
+        out.push_str("xmctl is turned off and does not open the control channel; run `xmctl enable` to turn it on.\n");
+    }
     let link = match s.link {
         Link::Closed => "closed",
         Link::Opening => "opening",

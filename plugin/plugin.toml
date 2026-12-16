@@ -36,6 +36,7 @@ default = true
 #   noctalia msg plugin syl/xmctl:service all cycle
 #   noctalia msg plugin syl/xmctl:service all set-noise nc|ambient|off
 #   noctalia msg plugin syl/xmctl:service all refresh
+#   noctalia msg plugin syl/xmctl:service all enable|disable
 [[service]]
 id = "service"
 entry = "service.luau"

@@ -64,12 +64,20 @@ local function reconcile()
 	end
 end
 
+-- Shows a failure inline; it toasts only if the panel was closed meanwhile.
+local function showError(text)
+	errorText = text
+	errorAtMs = noctalia.nowMs()
+	if not isOpen then
+		xmctl.notify(text)
+	end
+end
+
 local function send(key, args, value)
 	sequence += 1
 	local mine = sequence
 	pending[key] = { value = value, seq = mine }
 	render()
-	-- Quiet: the panel shows a failure inline. It toasts only if it was closed meanwhile.
 	xmctl.run(args, { quiet = true }, function(ok, text)
 		local entry = pending[key]
 		-- A newer click on the same control owns the entry now.
@@ -82,13 +90,19 @@ local function send(key, args, value)
 			if current then
 				pending[key] = nil
 			end
-			errorText = text
-			errorAtMs = noctalia.nowMs()
-			if not isOpen then
-				xmctl.notify(text)
-			end
+			showError(text)
 		end
 		render()
+	end)
+end
+
+-- The daemon answers at once, so the state stream shows the change without a pending entry.
+local function setDisabled(disabled)
+	xmctl.run({ if disabled then "disable" else "enable" }, { quiet = true }, function(ok, text)
+		if not ok then
+			showError(text)
+			render()
+		end
 	end)
 end
 
@@ -329,6 +343,15 @@ local function header(summary, statusText, tone)
 			enabled = summary.usable,
 			onClick = onRefresh,
 		}),
+		ui.button({
+			glyph = "power",
+			variant = "ghost",
+			tooltip = noctalia.tr(if summary.disabled then "action.enable" else "action.disable"),
+			enabled = summary.state ~= nil and summary.state.daemon ~= false,
+			onClick = function()
+				setDisabled(not summary.disabled)
+			end,
+		}),
 	}
 	if showClose then
 		table.insert(
@@ -387,7 +410,22 @@ function render()
 		)
 	end
 
-	if summary.device ~= nil then
+	if summary.disabled then
+		table.insert(
+			children,
+			card({
+				caption(noctalia.tr("disabled.text")),
+				ui.button({
+					text = noctalia.tr("action.enable"),
+					glyph = "power",
+					variant = "primary",
+					onClick = function()
+						setDisabled(false)
+					end,
+				}),
+			})
+		)
+	elseif summary.device ~= nil then
 		local state = summary.state
 		local battery = batterySection(summary)
 		if battery ~= nil then

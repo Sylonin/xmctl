@@ -12,7 +12,7 @@ Needs a Noctalia release that supports plugin API 43 or later.
 | Entry | Id | What it does |
 | --- | --- | --- |
 | Bar widget | `syl/xmctl:widget` | Mode glyph and battery percent. Left click opens the panel, right click cycles the noise mode. |
-| Panel | `syl/xmctl:panel` | Battery of both earbuds and the case, noise mode, ambient level, Auto Ambient Sound, Focus on Voice, Speak-to-Chat, codec and firmware. |
+| Panel | `syl/xmctl:panel` | Battery of both earbuds and the case, noise mode, ambient level, Auto Ambient Sound, Focus on Voice, Speak-to-Chat, codec and firmware. Its power button turns xmctl off and on. |
 | Shortcut | `syl/xmctl:noise` | Control-center tile showing the noise mode. Click cycles it, right click opens the panel. |
 | Service | `syl/xmctl:service` | Runs `xmctl watch` and shares the state with the other entries. It has no UI. |
 
@@ -28,7 +28,7 @@ type = "syl/xmctl:noise"
 
 ## Keybinds
 
-The service answers three IPC events. With niri:
+The service answers these IPC events. With niri:
 
 ```kdl
 Mod+Shift+N { spawn "noctalia" "msg" "plugin" "syl/xmctl:service" "all" "cycle"; }
@@ -41,6 +41,8 @@ Mod+Shift+B { spawn "noctalia" "msg" "panel-toggle" "syl/xmctl:panel"; }
 | `noctalia msg plugin syl/xmctl:service all cycle` | Next noise mode. |
 | `noctalia msg plugin syl/xmctl:service all set-noise <nc\|ambient\|off>` | Set the noise mode. |
 | `noctalia msg plugin syl/xmctl:service all refresh` | Read the earbuds again. |
+| `noctalia msg plugin syl/xmctl:service all disable` | Turn xmctl off (`xmctl disable`). |
+| `noctalia msg plugin syl/xmctl:service all enable` | Turn xmctl on again (`xmctl enable`). |
 | `noctalia msg panel-toggle syl/xmctl:panel` | Open or close the panel. |
 
 ## Settings
@@ -64,6 +66,11 @@ plugin panel.
 - A control shows the new value at once. If `xmctl` fails, the control goes
   back to the earbuds' value and the error appears in the panel (as a
   notification when the panel is closed).
+- The power button in the panel header runs `xmctl disable`. xmctl then
+  closes the control channel and does not open it again, even when the panel
+  opens, until you press the button again or run `xmctl enable`. Use it when
+  the phone or another app should keep the channel. Bluetooth audio is not
+  affected, and the setting lasts across restarts.
 - Opening the panel runs `xmctl refresh`, which can take up to about 15 s when
   the channel has to be opened first.
 - If `xmctl watch` stops or cannot start, the service retries after 2 s,

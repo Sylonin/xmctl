@@ -57,6 +57,8 @@ entries, keybinds and settings.
 | `xmctl set focus-on-voice on\|off` | Turn Focus on Voice on or off. |
 | `xmctl set speak-to-chat on\|off` | Turn Speak-to-Chat on or off. |
 | `xmctl monitor` | Hold the control channel, turn on the buds' gesture log and print every frame decoded, until interrupted. For debugging. |
+| `xmctl disable` | Turn xmctl off: close the control channel and refuse to open it, so the phone or another app can hold it. `refresh`, `set` and `monitor` then fail. Bluetooth audio is not affected. It stays off across restarts until `xmctl enable`. |
+| `xmctl enable` | Turn xmctl on again. It does not open the channel until a command needs it. |
 
 A `set` command returns only after a new read shows the requested value: the buds can
 accept a write and not apply it. It exits with status 1 and a message on stderr when the
@@ -72,6 +74,7 @@ always present; unknown values are `null`.
 {
   "v": 1,
   "daemon": true,
+  "disabled": false,
   "device": {
     "address": "00:11:22:33:44:55",
     "name": "WF-1000XM6",
@@ -109,6 +112,7 @@ always present; unknown values are `null`.
 | --- | --- |
 | `v` | Schema version, `1`. A change that breaks readers bumps it. |
 | `daemon` | `false` when `xmctl watch` cannot reach the daemon. Every other key then has its empty value. |
+| `disabled` | `true` after `xmctl disable`: the daemon keeps the control channel closed. |
 | `device` | The paired Sony earbuds xmctl uses, or `null` when none is paired. `connected` is BlueZ's connection state. `bluez_battery` is the single battery level BlueZ reports without the control channel; it stays current while the channel is closed. |
 | `link` | The control channel: `closed`, `opening`, `open`, `busy` (another client holds it) or `failed`. |
 | `link_error` | Why the last open failed, or `null`. |
