@@ -19,6 +19,30 @@ use it the rest of the time.
 - `plugin/`: the Noctalia plugin `syl/xmctl`. It only runs `xmctl` commands.
 - `nix/`: the package and the Home Manager module.
 
+## Install with Nix and Home Manager
+
+The flake has the packages `xmctl` and `noctalia-plugin`, and the Home Manager module
+`homeModules.default`:
+
+```nix
+{ inputs, config, ... }:
+{
+  imports = [ inputs.xmctl.homeModules.default ];
+
+  services.xmctl = {
+    enable = true; # the daemon as the systemd user service xmctl.service
+    noctaliaPlugin = true; # installs ~/.local/share/noctalia/plugins/xmctl
+  };
+
+  # The plugin runs xmctl, so it must be on Noctalia's PATH.
+  programs.noctalia.extraPackages = [ config.services.xmctl.package ];
+  programs.noctalia.settings.plugins.enabled = [ "syl/xmctl" ];
+}
+```
+
+Add `syl/xmctl:widget` to a bar to show it. `plugin/README.md` lists the plugin's
+entries, keybinds and settings.
+
 ## Commands
 
 | Command | What it does |
@@ -91,7 +115,7 @@ always present; unknown values are `null`.
 | `synced_at` | Unix time of the last full read of the buds' settings, or `null`. The daemon caches settings per device on disk, so after a restart this can predate the daemon. |
 | `model`, `firmware` | As the buds report them. |
 | `battery` | The last levels read over the control channel, kept after it closes, and cleared when the buds disconnect from BlueZ. `read_at` is when they were read. A member is `null` when unknown or when that earbud is in its case: the buds report 0% for an earbud in the case. |
-| `noise.mode` | `nc`, `ambient` or `off`. The WF-1000XM6 reports `off` while no earbud is worn, and ignores noise control changes until one is. |
+| `noise.mode` | `nc`, `ambient` or `off`. The WF-1000XM6 reports `off` while no earbud is worn and ignores noise control changes until one is. |
 | `noise.ambient_level` | The Ambient Sound level the buds hold, whatever the mode. |
 | `noise.focus_on_voice` | Focus on Voice. |
 | `noise.auto_ambient` | Auto Ambient Sound, or `null` on models without it (XM5). |

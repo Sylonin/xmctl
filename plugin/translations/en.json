@@ -1,0 +1,91 @@
+{
+  "settings": {
+    "command": {
+      "label": "xmctl command",
+      "description": "Name or absolute path of the xmctl executable. It must be a single program with no arguments."
+    },
+    "hide_when_disconnected": {
+      "label": "Hide when disconnected",
+      "description": "Hide the bar widget while the earbuds are not connected."
+    }
+  },
+  "title": {
+    "fallback": "Sony earbuds"
+  },
+  "status": {
+    "waiting": "Waiting for xmctl",
+    "unavailable": "xmctl unavailable: {reason}",
+    "no_daemon": "The xmctl daemon is not running",
+    "no_device": "No paired Sony earbuds",
+    "disconnected": "Not connected",
+    "open": "Control channel open",
+    "opening": "Connecting to the earbuds",
+    "closed": "Control channel closed",
+    "closed_updated": "Control channel closed, updated {ago}",
+    "busy": "In use by another app",
+    "failed": "Control channel failed: {error}"
+  },
+  "time": {
+    "just_now": "just now",
+    "minutes_ago": "{count} min ago",
+    "hours_ago": "{count} h ago",
+    "days_ago": "{count} d ago"
+  },
+  "noise": {
+    "title": "Noise control",
+    "unknown": "Unknown",
+    "mode": {
+      "nc": "Noise Canceling",
+      "ambient": "Ambient Sound",
+      "off": "Off"
+    }
+  },
+  "ambient": {
+    "auto": "Auto Ambient Sound",
+    "level": "Ambient level",
+    "focus": "Focus on Voice"
+  },
+  "speak_to_chat": "Speak-to-Chat",
+  "battery": {
+    "title": "Battery",
+    "left": "Left",
+    "right": "Right",
+    "case": "Case",
+    "in_case": "In case",
+    "unknown": "Unknown",
+    "read": "Read {ago}",
+    "charging": "charging",
+    "bluetooth": "Reported by Bluetooth"
+  },
+  "tooltip": {
+    "model": "Model",
+    "status": "Status",
+    "noise": "Noise control",
+    "battery": "Battery"
+  },
+  "footer": {
+    "codec": "Codec",
+    "firmware": "Firmware"
+  },
+  "action": {
+    "refresh": "Read the earbuds again",
+    "close": "Close"
+  },
+  "shortcut": {
+    "idle": "Earbuds",
+    "mode": {
+      "nc": "Canceling",
+      "ambient": "Ambient",
+      "off": "Off"
+    }
+  },
+  "error": {
+    "title": "xmctl",
+    "timeout": "xmctl timed out",
+    "exit": "xmctl exited with status {code}",
+    "spawn": "Could not run {command}. Is xmctl installed?",
+    "schema": "Unsupported xmctl state version {version}",
+    "mode": "Unknown noise mode \"{mode}\". Use nc, ambient or off.",
+    "watch": "Could not start xmctl watch"
+  }
+}

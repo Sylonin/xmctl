@@ -7,6 +7,7 @@ self:
 }:
 let
   cfg = config.services.xmctl;
+  packages = self.packages.${pkgs.stdenv.hostPlatform.system};
 in
 {
   options.services.xmctl = {
@@ -14,7 +15,7 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.xmctl;
+      default = packages.xmctl;
       defaultText = lib.literalExpression "xmctl.packages.\${system}.xmctl";
       description = "The xmctl package.";
     };
@@ -31,10 +32,23 @@ in
       default = 20;
       description = "Close the control channel after this many seconds without requests, so the phone app can use it.";
     };
+
+    noctaliaPlugin = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Install the Noctalia plugin `syl/xmctl` into Noctalia's plugin data directory.
+        Enabling it in Noctalia and putting xmctl on Noctalia's PATH is left to the Noctalia configuration.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
     home.packages = [ cfg.package ];
+
+    xdg.dataFile."noctalia/plugins/xmctl" = lib.mkIf cfg.noctaliaPlugin {
+      source = "${packages.noctalia-plugin}/share/noctalia/plugins/xmctl";
+    };
 
     systemd.user.services.xmctl = {
       Unit = {

@@ -1,0 +1,63 @@
+# Noctalia plugin for xmctl: battery and noise control for Sony WF-1000XM6 and
+# WF-1000XM5 earbuds. It only runs `xmctl` commands; the daemon owns the
+# Bluetooth control channel.
+#
+# plugin_api 43 is the oldest level with every API used here:
+#   24 argv form of noctalia.runAsync (require is 22, nowMs 12)
+#   42 panel height = "content"
+#   43 container palette roles (surface_container, outline_variant)
+
+id = "syl/xmctl"
+name = "Sony Earbuds"
+version = "0.1.0"
+plugin_api = 43
+author = "syl"
+license = "MIT"
+dependencies = ["xmctl"]
+tags = ["audio", "hardware", "bar", "panel", "bluetooth"]
+icon = "headphones"
+description = "Battery and noise control for Sony WF-1000XM6 and WF-1000XM5 earbuds through xmctl."
+
+[[setting]]
+key = "command"
+type = "string"
+label_key = "settings.command.label"
+description_key = "settings.command.description"
+default = "xmctl"
+
+[[setting]]
+key = "hide_when_disconnected"
+type = "bool"
+label_key = "settings.hide_when_disconnected.label"
+description_key = "settings.hide_when_disconnected.description"
+default = true
+
+# Runs `xmctl watch`, publishes the state to the other entries and handles IPC:
+#   noctalia msg plugin syl/xmctl:service all cycle
+#   noctalia msg plugin syl/xmctl:service all set-noise nc|ambient|off
+#   noctalia msg plugin syl/xmctl:service all refresh
+[[service]]
+id = "service"
+entry = "service.luau"
+
+# Bar widget: type = "syl/xmctl:widget". Left click opens the panel, right
+# click cycles the noise mode.
+[[widget]]
+id = "widget"
+entry = "widget.luau"
+
+[[panel]]
+id = "panel"
+entry = "panel.luau"
+width = 360
+height = "content"
+max_height = 640
+placement = "attached"
+position = "auto"
+open_near_click = true
+
+# Control-center shortcut: type = "syl/xmctl:noise". Click cycles the noise
+# mode, right click opens the panel.
+[[shortcut]]
+id = "noise"
+entry = "shortcut.luau"
