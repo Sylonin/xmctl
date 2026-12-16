@@ -1,0 +1,13 @@
+xmctl is released under the MIT licence (see LICENSE).
+
+Protocol knowledge, not code, comes from these sources:
+
+- libmdr, part of SonyHeadphonesClient by mos9527 and contributors
+  (https://github.com/mos9527/SonyHeadphonesClient, commit 6d6296a), MIT licence.
+  Opcodes, inquiry types and record layouts in crates/proto/src/message.rs follow its
+  generated ProtocolV2 headers.
+- WF-1000X Control (https://github.com/Sylonin/qkxm5), the author's own Android app: framing, the
+  handshake, the NC/ASM records and the operation log.
+- The WF-1000XM6 replies recorded in austin-karren/xmbuds
+  (knowledge/xm6-mdr-reads.md). That repository has no licence; only the recorded byte
+  values are used, as facts, and no code.

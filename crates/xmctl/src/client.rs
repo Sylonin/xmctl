@@ -1,0 +1,227 @@
+//! The client subcommands.
+
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+
+use crate::daemon::unix_secs;
+use crate::ipc::{Change, Client, MonitorLine, Request};
+use crate::state::{Charge, Link, State};
+
+pub async fn status(json: bool) -> Result<()> {
+    let mut client = Client::send(Request::Status).await?;
+    let line = client
+        .line()
+        .await?
+        .context("the daemon closed the connection")?;
+    if json {
+        println!("{line}");
+    } else {
+        let state: State = serde_json::from_str(&line)?;
+        print!("{}", describe(&state, unix_secs()));
+    }
+    Ok(())
+}
+
+/// Prints the state on every change and never returns on its own; while the daemon is
+/// unreachable it prints the offline state once and retries.
+pub async fn watch() -> Result<()> {
+    let offline = serde_json::to_string(&State::offline())?;
+    let mut printed_offline = false;
+    loop {
+        if let Ok(mut client) = Client::send(Request::Subscribe).await {
+            printed_offline = false;
+            while let Ok(Some(line)) = client.line().await {
+                emit(&line)?;
+            }
+        }
+        if !printed_offline {
+            emit(&offline)?;
+            printed_offline = true;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// Writes a line and fails once stdout is gone, so `watch` ends with its reader.
+fn emit(line: &str) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{line}")?;
+    out.flush()?;
+    Ok(())
+}
+
+pub async fn refresh() -> Result<()> {
+    Client::send(Request::Refresh).await?.outcome().await
+}
+
+pub async fn set(change: Change) -> Result<()> {
+    Client::send(Request::Set { change }).await?.outcome().await
+}
+
+pub async fn monitor() -> Result<()> {
+    let mut client = Client::send(Request::Monitor).await?;
+    client.outcome().await?;
+    eprintln!(
+        "Holding the control channel with the operation log on. Press Ctrl-C to stop and release it."
+    );
+    let zone = TimeZone::system();
+    while let Some(line) = client.line().await? {
+        let line: MonitorLine = serde_json::from_str(&line)?;
+        emit(&format_monitor(&line, &zone))?;
+    }
+    eprintln!("The daemon ended the monitor.");
+    Ok(())
+}
+
+fn format_monitor(line: &MonitorLine, zone: &TimeZone) -> String {
+    let time = i64::try_from(line.t_ms)
+        .ok()
+        .and_then(|ms| Timestamp::from_millisecond(ms).ok())
+        .map(|t| {
+            t.to_zoned(zone.clone())
+                .strftime("%H:%M:%S%.3f")
+                .to_string()
+        })
+        .unwrap_or_default();
+    let mut out = format!("{time} {:<4}", line.dir);
+    if let (Some(kind), Some(seq)) = (line.kind, line.seq) {
+        let _ = write!(out, " {kind:02x}/{seq}");
+    }
+    if let Some(hex) = &line.hex {
+        let _ = write!(out, "  {hex}");
+    }
+    if let Some(text) = &line.text {
+        let _ = write!(out, "  {text}");
+    }
+    out
+}
+
+/// The state as `xmctl status` prints it.
+fn describe(s: &State, now: u64) -> String {
+    let mut out = String::new();
+    if !s.daemon {
+        return "The xmctl daemon is not running.\n".into();
+    }
+    let Some(device) = &s.device else {
+        return "No Sony earbuds are paired.\n".into();
+    };
+    let name = s
+        .settings
+        .model
+        .as_deref()
+        .or(device.name.as_deref())
+        .unwrap_or("Sony earbuds");
+    let connection = if device.connected {
+        "connected"
+    } else {
+        "not connected"
+    };
+    let _ = writeln!(out, "{name} ({}), {connection}", device.address);
+    let link = match s.link {
+        Link::Closed => "closed",
+        Link::Opening => "opening",
+        Link::Open => "open",
+        Link::Busy => "in use by another device or app",
+        Link::Failed => "failed",
+    };
+    let _ = write!(out, "Control channel: {link}");
+    if let Some(error) = &s.link_error {
+        let _ = write!(out, " ({error})");
+    }
+    out.push('\n');
+
+    let b = &s.battery;
+    if b.read_at.is_some() || device.bluez_battery.is_some() {
+        let mut parts = Vec::new();
+        if let Some(read_at) = b.read_at {
+            let charge = |c: Option<Charge>| {
+                c.map_or("-".to_owned(), |c| {
+                    format!("{}%{}", c.level, if c.charging { " charging" } else { "" })
+                })
+            };
+            parts.push(format!(
+                "left {}, right {}, case {} ({})",
+                charge(b.left),
+                charge(b.right),
+                charge(b.case),
+                ago(read_at, now)
+            ));
+        }
+        if let Some(level) = device.bluez_battery {
+            parts.push(format!("BlueZ {level}%"));
+        }
+        let _ = writeln!(out, "Battery: {}", parts.join("; "));
+    }
+
+    let settings = &s.settings;
+    if let Some(noise) = &settings.noise {
+        let on_off = |on: bool| if on { "on" } else { "off" };
+        let _ = write!(out, "Noise control: {}", noise.mode.label());
+        let _ = write!(out, ", ambient level {}", noise.ambient_level);
+        if let Some(auto) = noise.auto_ambient {
+            let _ = write!(out, ", Auto Ambient Sound {}", on_off(auto));
+        }
+        let _ = writeln!(out, ", Focus on Voice {}", on_off(noise.focus_on_voice));
+    }
+    if let Some(on) = settings.speak_to_chat {
+        let _ = writeln!(out, "Speak-to-Chat: {}", if on { "on" } else { "off" });
+    }
+    if let Some(codec) = &settings.codec {
+        let _ = writeln!(out, "Codec: {codec}");
+    }
+    if let Some(firmware) = &settings.firmware {
+        let _ = writeln!(out, "Firmware: {firmware}");
+    }
+    match settings.synced_at {
+        Some(t) => {
+            let _ = writeln!(out, "Settings read {}", ago(t, now));
+        }
+        None => out.push_str("Settings not read yet; run `xmctl refresh`.\n"),
+    }
+    out
+}
+
+fn ago(then: u64, now: u64) -> String {
+    let secs = now.saturating_sub(then);
+    match secs {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", secs / 60),
+        3600..86_400 => format!("{} h ago", secs / 3600),
+        _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describes_a_docked_earbud_and_a_closed_channel() {
+        let state: State = serde_json::from_str(
+            r#"{"v":1,"daemon":true,
+            "device":{"address":"00:11:22:33:44:55","name":"WF-1000XM6","connected":true,"bluez_battery":90},
+            "link":"closed","link_error":null,
+            "battery":{"read_at":1000,"left":null,"right":{"level":84,"charging":false},"case":{"level":48,"charging":true}},
+            "synced_at":1000,"model":"WF-1000XM6","firmware":"2.0.5",
+            "noise":{"mode":"ambient","ambient_level":20,"focus_on_voice":false,"auto_ambient":true},
+            "speak_to_chat":false,"codec":"AAC","caps":{"ambient_level":[1,20],"auto_ambient":true,"speak_to_chat":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            describe(&state, 1000 + 180),
+            "WF-1000XM6 (00:11:22:33:44:55), connected\n\
+             Control channel: closed\n\
+             Battery: left -, right 84%, case 48% charging (3 min ago); BlueZ 90%\n\
+             Noise control: Ambient Sound, ambient level 20, Auto Ambient Sound on, Focus on Voice off\n\
+             Speak-to-Chat: off\n\
+             Codec: AAC\n\
+             Firmware: 2.0.5\n\
+             Settings read 3 min ago\n"
+        );
+    }
+}
