@@ -5,6 +5,8 @@
 //! and layouts follow libmdr (`ProtocolV2T1.hpp`, MIT) and the WF-1000X Control app (`Command.kt`,
 //! `Payload.kt`, `NcAsmType.kt`), which took them from Sound Connect 13.4.0.
 
+use crate::frame::Kind;
+
 const GET_PROTOCOL_INFO: u8 = 0x00;
 const RET_PROTOCOL_INFO: u8 = 0x01;
 const GET_DEVICE_INFO: u8 = 0x04;
@@ -17,6 +19,9 @@ const COMMON_NTFY_STATUS: u8 = 0x15;
 const POWER_GET_STATUS: u8 = 0x22;
 const POWER_RET_STATUS: u8 = 0x23;
 const POWER_NTFY_STATUS: u8 = 0x25;
+const PERI_NTFY_PARAM: u8 = 0x39;
+const LEA_NTFY_PARAM: u8 = 0x49;
+const NCASM_NTFY_STATUS: u8 = 0x65;
 const NCASM_GET_CAPABILITY: u8 = 0x60;
 const NCASM_RET_CAPABILITY: u8 = 0x61;
 const NCASM_GET_PARAM: u8 = 0x66;
@@ -25,6 +30,10 @@ const NCASM_SET_PARAM: u8 = 0x68;
 const NCASM_NTFY_PARAM: u8 = 0x69;
 const LOG_SET_STATUS: u8 = 0xC4;
 const LOG_NTFY_PARAM: u8 = 0xC9;
+// Table 2 reuses the same system opcodes for the wear status.
+const SYSTEM_GET_STATUS: u8 = 0xF2;
+const SYSTEM_RET_STATUS: u8 = 0xF3;
+const SYSTEM_NTFY_STATUS: u8 = 0xF5;
 const SYSTEM_GET_PARAM: u8 = 0xF6;
 const SYSTEM_RET_PARAM: u8 = 0xF7;
 const SYSTEM_SET_PARAM: u8 = 0xF8;
@@ -34,6 +43,14 @@ const DEVICE_INFO_MODEL: u8 = 0x01;
 const DEVICE_INFO_FIRMWARE: u8 = 0x02;
 const COMMON_AUDIO_CODEC: u8 = 0x02;
 const SYSTEM_ASSIGNABLE_SETTINGS: u8 = 0x03;
+/// Table 2 `SystemInquiredType::WEARING_STATUS_CHECKER`.
+const SYSTEM_WEARING_STATUS: u8 = 0x00;
+const PERI_SOURCE_SWITCH_CONTROL: u8 = 0x01;
+/// `LEAInquiredType` values of the notices the buds push on `LEA_NTFY_PARAM`.
+const LEA_CHANGE_CONNECTION_PROFILE: u8 = 0x0E;
+const LEA_DISCONNECTING: u8 = 0x0F;
+/// A Bluetooth address as text, such as `00:11:22:33:44:55`.
+const BD_ADDRESS_LEN: usize = 17;
 const SYSTEM_SPEAK_TO_CHAT: u8 = 0x0C;
 const LOG_TIME_SERIES_OPERATION: u8 = 0x01;
 /// `OnOffSettingValue` and `EnableDisable` put on before off.
@@ -50,6 +67,10 @@ mod function {
     pub const CRADLE_BATTERY_WITH_THRESHOLD: u8 = 0x2A;
     pub const NC_ASM_DUAL_NOISE_ADAPTATION: u8 = 0x6D;
     pub const SPEAK_TO_CHAT_TYPE2: u8 = 0xFC;
+    /// `PLAYBACK_CONTROL_BY_WEARING_REMOVING_HEADPHONE_ON_OFF`.
+    pub const PLAYBACK_CONTROL_BY_WEARING: u8 = 0xF1;
+    /// Ear-tip fitting detection. libmdr also accepts it as a sign of a wear sensor.
+    pub const WEARING_STATUS_DETECTOR: u8 = 0xF6;
 }
 
 /// The noise-control record a model uses. Each model declares one in its support list (`0x6B`
@@ -121,6 +142,9 @@ pub struct Support {
     pub codec: bool,
     pub buds_battery: BatteryKind,
     pub case_battery: BatteryKind,
+    /// The buds can report which earbuds are worn. libmdr's `wearingSensorPossible()` also
+    /// requires table 2, which the protocol-info reply declares.
+    pub wearing: bool,
 }
 
 impl Support {
@@ -150,6 +174,8 @@ impl Support {
             } else {
                 BatteryKind::CradleThreshold
             },
+            wearing: has(function::WEARING_STATUS_DETECTOR)
+                || has(function::PLAYBACK_CONTROL_BY_WEARING),
         }
     }
 }
@@ -218,6 +244,68 @@ impl NcAsm {
             p.extend([u8::from(on), sensitivity]);
         }
         p
+    }
+}
+
+/// What the protocol-info reply says: the protocol version and which tables the buds speak.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProtocolInfo {
+    pub version: u32,
+    pub table1: bool,
+    pub table2: bool,
+}
+
+/// Which earbuds are in the ears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wearing {
+    pub left: bool,
+    pub right: bool,
+}
+
+impl Wearing {
+    /// From the buds' `WearingStatusCode`. `ILLEGAL` and unknown codes give `None`.
+    fn from_code(code: u8) -> Option<Self> {
+        let (left, right) = match code {
+            0 => (true, true),
+            2 => (false, true),
+            3 => (true, false),
+            4 => (false, false),
+            _ => return None,
+        };
+        Some(Self { left, right })
+    }
+}
+
+/// The transport the buds ask the app to use for the control channel (`ConnectionType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    /// Bluetooth Classic RFCOMM, which xmctl uses.
+    Spp,
+    /// Bluetooth LE GATT, used while the phone is on LE Audio.
+    BleGatt,
+}
+
+/// The outcome of a source switch between the devices the buds are paired with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceSwitchResult {
+    Success,
+    Failed,
+    FailedOnCall,
+    FailedNotConnected,
+    FailedVoiceAssistant,
+    Other(u8),
+}
+
+impl SourceSwitchResult {
+    fn from_byte(b: u8) -> Self {
+        match b {
+            0 => Self::Success,
+            1 => Self::Failed,
+            2 => Self::FailedOnCall,
+            3 => Self::FailedNotConnected,
+            4 => Self::FailedVoiceAssistant,
+            other => Self::Other(other),
+        }
     }
 }
 
@@ -304,9 +392,20 @@ pub enum Request {
     /// Turns the time-series operation log on or off. While on, the buds push gestures
     /// (`keyLTap`) and the actions they took locally (`opPlay`).
     OperationLog(bool),
+    /// Which earbuds are worn. A table 2 request.
+    WearingStatus,
 }
 
 impl Request {
+    /// The frame kind that carries this request.
+    #[must_use]
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::WearingStatus => Kind::Table2,
+            _ => Kind::Table1,
+        }
+    }
+
     #[must_use]
     pub fn payload(&self) -> Vec<u8> {
         match *self {
@@ -337,6 +436,7 @@ impl Request {
                     if on { ON } else { OFF },
                 ]
             }
+            Self::WearingStatus => vec![SYSTEM_GET_STATUS, SYSTEM_WEARING_STATUS],
         }
     }
 
@@ -344,7 +444,8 @@ impl Request {
     #[must_use]
     pub fn answered_by(&self, reply: &Reply) -> bool {
         match (*self, reply) {
-            (Self::ProtocolInfo, Reply::ProtocolInfo)
+            (Self::ProtocolInfo, Reply::ProtocolInfo(_))
+            | (Self::WearingStatus, Reply::Wearing(_))
             | (Self::Model, Reply::Model(_))
             | (Self::Firmware, Reply::Firmware(_))
             | (Self::SupportFunctions, Reply::SupportFunctions(_))
@@ -373,7 +474,7 @@ impl Request {
 /// A decoded table-1 payload from the buds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
-    ProtocolInfo,
+    ProtocolInfo(ProtocolInfo),
     Model(String),
     Firmware(String),
     SupportFunctions(Vec<u8>),
@@ -394,6 +495,27 @@ pub enum Reply {
     /// An entry of the operation log: a gesture such as `keyRTap` or a local action such as
     /// `opPlay`.
     Log(String),
+    /// A table 2 wear status. `None` when the buds report an illegal state.
+    Wearing(Option<Wearing>),
+    /// Notice (`LEA_NTFY_PARAM` 0x0F): the buds are about to close the control channel.
+    ControlClosing,
+    /// Notice (`LEA_NTFY_PARAM` 0x0E): the buds ask the app to reconnect over `transport`.
+    ControlSwitch {
+        transport: Transport,
+        address: String,
+    },
+    /// Notice (`NCASM_NTFY_STATUS`): whether a noise control function can be used right now. It is
+    /// not a mode change.
+    NcAsmAvailability {
+        record: u8,
+        available: bool,
+    },
+    /// Table 2 notice (`PERI_NTFY_PARAM` 0x39): the multipoint source switch setting and the
+    /// result of the last switch.
+    SourceSwitch {
+        enabled: bool,
+        result: SourceSwitchResult,
+    },
     Unknown,
 }
 
@@ -412,9 +534,66 @@ impl Reply {
             Some(
                 &(COMMON_NTFY_STATUS
                     | POWER_NTFY_STATUS
+                    | LEA_NTFY_PARAM
+                    | NCASM_NTFY_STATUS
                     | NCASM_NTFY_PARAM
                     | LOG_NTFY_PARAM
+                    | SYSTEM_NTFY_STATUS
                     | SYSTEM_NTFY_PARAM)
+            )
+        )
+    }
+
+    /// Whether this is the protocol-info reply, which the transport never drops as a repeat.
+    #[must_use]
+    pub fn is_protocol_info(p: &[u8]) -> bool {
+        p.first() == Some(&RET_PROTOCOL_INFO)
+    }
+
+    /// Decodes a table 2 payload. Anything not modelled is `Unknown`.
+    #[must_use]
+    pub fn parse_table2(p: &[u8]) -> Self {
+        match p {
+            [
+                SYSTEM_RET_STATUS | SYSTEM_NTFY_STATUS,
+                SYSTEM_WEARING_STATUS,
+                code,
+                ..,
+            ] => Self::Wearing(Wearing::from_code(*code)),
+            [
+                PERI_NTFY_PARAM,
+                PERI_SOURCE_SWITCH_CONTROL,
+                enabled,
+                result,
+                ..,
+            ] => Self::SourceSwitch {
+                enabled: *enabled != 0,
+                result: SourceSwitchResult::from_byte(*result),
+            },
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Whether the buds pushed this table 2 record on their own. Every table 2 notify opcode.
+    #[must_use]
+    pub fn is_notification_table2(p: &[u8]) -> bool {
+        matches!(
+            p.first(),
+            Some(
+                0x25 | 0x29
+                    | 0x35
+                    | 0x39
+                    | 0x3D
+                    | 0x45
+                    | 0x55
+                    | 0x59
+                    | 0x65
+                    | 0x69
+                    | 0x75
+                    | 0x79
+                    | 0xF5
+                    | 0xF9
+                    | 0xFD
             )
         )
     }
@@ -422,7 +601,30 @@ impl Reply {
     fn try_parse(p: &[u8]) -> Option<Self> {
         let (&op, rest) = p.split_first()?;
         Some(match (op, rest) {
-            (RET_PROTOCOL_INFO, _) => Self::ProtocolInfo,
+            // [type, version (u32 big-endian), table 1 flag, table 2 flag]; 0 means supported.
+            (RET_PROTOCOL_INFO, [0x00, v0, v1, v2, v3, table1, table2, ..]) => {
+                Self::ProtocolInfo(ProtocolInfo {
+                    version: u32::from_be_bytes([*v0, *v1, *v2, *v3]),
+                    table1: *table1 == ON,
+                    table2: *table2 == ON,
+                })
+            }
+            (NCASM_NTFY_STATUS, [record, availability, ..]) => Self::NcAsmAvailability {
+                record: *record,
+                available: *availability == ON,
+            },
+            (LEA_NTFY_PARAM, [LEA_DISCONNECTING, ..]) => Self::ControlClosing,
+            // [type, transport, 17 ASCII characters of the target address]
+            (LEA_NTFY_PARAM, [LEA_CHANGE_CONNECTION_PROFILE, transport, address @ ..]) => {
+                Self::ControlSwitch {
+                    transport: match transport {
+                        0x00 => Transport::Spp,
+                        0x01 => Transport::BleGatt,
+                        _ => return None,
+                    },
+                    address: String::from_utf8_lossy(address.get(..BD_ADDRESS_LEN)?).into_owned(),
+                }
+            }
             (
                 RET_DEVICE_INFO,
                 [
@@ -597,6 +799,9 @@ mod tests {
         let xm5 = Support::from_functions(&[0x6B]);
         assert_eq!(xm5.ncasm, NcAsmType::Dual);
         assert_eq!(xm5.buds_battery, BatteryKind::LeftRight);
+        assert!(!xm5.wearing);
+        assert!(Support::from_functions(&[0xF1]).wearing);
+        assert!(Support::from_functions(&[0xF6]).wearing);
     }
 
     #[test]
@@ -634,6 +839,103 @@ mod tests {
             }
         );
         assert_eq!(Reply::parse(&[0x13, 0x02, 0x02]), Reply::Codec(Codec::Aac));
+    }
+
+    #[test]
+    fn decodes_the_protocol_info_reply() {
+        // Recorded on the WF-1000XM5: version 0x03003018, table 1 and table 2 supported.
+        assert_eq!(
+            Reply::parse(&[0x01, 0x00, 0x03, 0x00, 0x30, 0x18, 0x00, 0x00]),
+            Reply::ProtocolInfo(ProtocolInfo {
+                version: 0x0300_3018,
+                table1: true,
+                table2: true,
+            })
+        );
+        let Reply::ProtocolInfo(info) =
+            Reply::parse(&[0x01, 0x00, 0x03, 0x00, 0x30, 0x18, 0x01, 0x00])
+        else {
+            panic!("not protocol info");
+        };
+        assert!(!info.table1 && info.table2);
+        assert_eq!(Reply::parse(&[0x01, 0x00, 0x03]), Reply::Unknown);
+    }
+
+    #[test]
+    fn decodes_the_buds_notices_on_lea_ntfy_param() {
+        assert_eq!(Reply::parse(&[0x49, 0x0F]), Reply::ControlClosing);
+        let mut switch = vec![0x49, 0x0E, 0x01];
+        switch.extend(b"00:11:22:33:44:55");
+        assert_eq!(
+            Reply::parse(&switch),
+            Reply::ControlSwitch {
+                transport: Transport::BleGatt,
+                address: "00:11:22:33:44:55".into(),
+            }
+        );
+        switch[2] = 0x00;
+        assert!(matches!(
+            Reply::parse(&switch),
+            Reply::ControlSwitch {
+                transport: Transport::Spp,
+                ..
+            }
+        ));
+        // A cut-off address or an unknown transport is not a notice we can act on.
+        assert_eq!(Reply::parse(&switch[..10]), Reply::Unknown);
+        switch[2] = 0x07;
+        assert_eq!(Reply::parse(&switch), Reply::Unknown);
+        for p in [&[0x49, 0x0F][..], &[0x49, 0x0E, 0x00], &[0x49, 0x77]] {
+            assert!(Reply::is_notification(p));
+        }
+    }
+
+    #[test]
+    fn the_status_and_ntfy_status_records_are_notifications() {
+        assert!(Reply::is_notification(&[0x65, 0x17, 0x00]));
+        assert_eq!(
+            Reply::parse(&[0x65, 0x17, 0x01]),
+            Reply::NcAsmAvailability {
+                record: 0x17,
+                available: false
+            }
+        );
+        assert!(!Reply::is_notification(&[0x67, 0x19, 0x01]));
+    }
+
+    #[test]
+    fn decodes_the_table_2_wear_status() {
+        assert_eq!(Request::WearingStatus.payload(), [0xF2, 0x00]);
+        assert_eq!(Request::WearingStatus.kind(), Kind::Table2);
+        let worn = |left, right| Reply::Wearing(Some(Wearing { left, right }));
+        for (code, want) in [
+            (0x00, worn(true, true)),
+            (0x02, worn(false, true)),
+            (0x03, worn(true, false)),
+            (0x04, worn(false, false)),
+            (0x01, Reply::Wearing(None)),
+            (0xFF, Reply::Wearing(None)),
+        ] {
+            assert_eq!(Reply::parse_table2(&[0xF3, 0x00, code]), want);
+            assert_eq!(Reply::parse_table2(&[0xF5, 0x00, code]), want);
+        }
+        assert!(Request::WearingStatus.answered_by(&worn(true, true)));
+        assert!(!Reply::is_notification_table2(&[0xF3, 0x00, 0x00]));
+        assert!(Reply::is_notification_table2(&[0xF5, 0x00, 0x00]));
+        assert_eq!(Reply::parse_table2(&[0xF3, 0x00]), Reply::Unknown);
+    }
+
+    #[test]
+    fn decodes_the_source_switch_notice() {
+        // Recorded on the WF-1000XM5 (shc/tests/WF-1000XM5-6.1.0, packet 802): 39 01 01 02.
+        assert_eq!(
+            Reply::parse_table2(&[0x39, 0x01, 0x01, 0x02]),
+            Reply::SourceSwitch {
+                enabled: true,
+                result: SourceSwitchResult::FailedOnCall,
+            }
+        );
+        assert!(Reply::is_notification_table2(&[0x39, 0x01, 0x01, 0x02]));
     }
 
     #[test]

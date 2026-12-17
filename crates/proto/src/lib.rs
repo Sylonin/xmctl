@@ -6,7 +6,8 @@
 pub mod frame;
 pub mod message;
 
-pub use frame::{Decoder, Frame, FrameError, Kind, encode};
+pub use frame::{Decoder, Frame, FrameError, InboundSeq, Kind, ack_matches, encode};
 pub use message::{
-    Battery, BatteryKind, Codec, Level, NcAsm, NcAsmType, NoiseMode, Reply, Request, Support,
+    Battery, BatteryKind, Codec, Level, NcAsm, NcAsmType, NoiseMode, ProtocolInfo, Reply, Request,
+    SourceSwitchResult, Support, Transport, Wearing,
 };

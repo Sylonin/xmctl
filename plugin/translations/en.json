@@ -23,6 +23,7 @@
     "opening": "Connecting to the earbuds",
     "closed": "Control channel closed",
     "closed_updated": "Control channel closed, updated {ago}",
+    "closed_note": "Control channel closed: {note}",
     "busy": "In use by another app",
     "failed": "Control channel failed: {error}"
   },

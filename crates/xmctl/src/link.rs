@@ -14,16 +14,21 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
-use xmctl_proto::{Decoder, Kind, NcAsmType, Reply, Request, Support, encode};
+use xmctl_proto::{
+    Decoder, InboundSeq, Kind, Reply, Request, Support, Transport, Wearing, ack_matches, encode,
+};
 
 use crate::daemon::Shared;
 use crate::ipc::Change;
-use crate::state::{Caps, change_applied, change_record};
+use crate::state::{Caps, change_applied, change_record, not_applied_reason};
 
 /// The Sony control service the buds offer over SDP.
 pub const MDR_UUID: Uuid = Uuid::from_u128(0x956c_7b26_d49a_4ba8_b03f_b17d_393c_b6e2);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
-const ACK_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait for an ACK before sending the same frame again. This is Sound Connect's value.
+const ACK_TIMEOUT: Duration = Duration::from_millis(750);
+/// Sends of the same frame after the first one, before the channel counts as broken.
+const MAX_RESENDS: u32 = 10;
 /// The buds ACK a request they do not support and send nothing else.
 const REPLY_TIMEOUT: Duration = Duration::from_millis(1500);
 /// A read-back right after a write can still show the old value.
@@ -62,6 +67,8 @@ pub struct Conn {
     alive: Arc<AtomicBool>,
     reader: JoinHandle<()>,
     pub support: Support,
+    /// Whether the buds answer the wear status request. Off when they do not support it.
+    wearing: bool,
     /// When the last full read finished.
     pub synced: Option<Instant>,
     // Unregisters the profile when the channel closes.
@@ -149,6 +156,7 @@ impl Conn {
             alive,
             reader,
             support: Support::from_functions(&[]),
+            wearing: false,
             synced: None,
             _profile: profile,
         };
@@ -168,16 +176,30 @@ impl Conn {
             ),
             other => other,
         };
-        if self
+        let Some(Reply::ProtocolInfo(info)) = self
             .request(shared, Request::ProtocolInfo)
             .await
             .map_err(silent)?
-            .is_none()
-        {
+        else {
             return Err(LinkError::Broken(
                 "the earbuds did not report their protocol version".into(),
             ));
+        };
+        let version = format!(
+            "protocol version {:#010x}, table 1 {}, table 2 {}",
+            info.version,
+            if info.table1 { "yes" } else { "no" },
+            if info.table2 { "yes" } else { "no" },
+        );
+        eprintln!("the earbuds report {version}");
+        shared.note(format!("the earbuds report {version}"));
+        if !info.table1 {
+            return Err(LinkError::Broken(format!(
+                "the earbuds do not speak the control protocol xmctl uses ({version})"
+            )));
         }
+        // Wear status is a table 2 request.
+        self.wearing = info.table2;
         self.request(shared, Request::Model).await?;
         self.request(shared, Request::Firmware).await?;
         let Some(Reply::SupportFunctions(functions)) =
@@ -188,9 +210,34 @@ impl Conn {
             ));
         };
         self.support = Support::from_functions(&functions);
+        self.wearing &= self.support.wearing;
         self.request(shared, Request::NcAsmCapability(self.support.ncasm))
             .await?;
         Ok(())
+    }
+
+    async fn send(&self, bytes: &[u8]) -> Result<(), LinkError> {
+        self.write
+            .lock()
+            .await
+            .write_all(bytes)
+            .await
+            .map_err(|e| LinkError::Broken(format!("could not write to the earbuds: {e}")))
+    }
+
+    /// Reads which earbuds are worn; the reader task stores the reply. When the buds only ACK the
+    /// request, they do not support it and it is not asked again on this channel.
+    pub async fn read_wearing(&mut self, shared: &Shared) -> Result<Option<Wearing>, LinkError> {
+        if !self.wearing {
+            return Ok(None);
+        }
+        let reply = self.request(shared, Request::WearingStatus).await?;
+        if let Some(Reply::Wearing(wearing)) = reply {
+            return Ok(wearing);
+        }
+        self.wearing = false;
+        shared.note("the earbuds do not report which earbuds are worn".into());
+        Ok(None)
     }
 
     /// Reads every setting and battery level; the reader task stores the replies.
@@ -210,6 +257,7 @@ impl Conn {
         for request in requests {
             self.request(shared, request).await?;
         }
+        self.read_wearing(shared).await?;
         self.synced = Some(Instant::now());
         Ok(())
     }
@@ -252,15 +300,14 @@ impl Conn {
                 |r| matches!(r, Reply::NcAsm(read) if change_applied(*read, wanted, change)),
             )
             .await;
-        match confirmed {
-            // Seen on firmware 2.0.5: the write is acknowledged and dropped.
-            Err(LinkError::Failed(_)) if kind == NcAsmType::DualNoiseAdaptation => {
-                Err(LinkError::Failed(
-                    "the earbuds did not apply the change; the WF-1000XM6 ignores noise control changes while no earbud is worn".into(),
-                ))
+        if let Err(LinkError::Failed(_)) = &confirmed {
+            // The buds send no wear notify, so ask now.
+            let worn = self.read_wearing(shared).await?;
+            if let Some(why) = not_applied_reason(worn, kind) {
+                return Err(LinkError::Failed(why.into()));
             }
-            other => other,
         }
+        confirmed
     }
 
     async fn confirm(
@@ -297,18 +344,14 @@ impl Conn {
         // Replies that came after an earlier request gave up.
         while self.inbox.try_recv().is_ok() {}
         let payload = request.payload();
-        shared.frame("out", Kind::Table1, self.seq, &payload, || {
-            format!("{request:?}")
-        });
-        let bytes = encode(Kind::Table1, self.seq, &payload);
-        self.write
-            .lock()
-            .await
-            .write_all(&bytes)
-            .await
-            .map_err(|e| LinkError::Broken(format!("could not write to the earbuds: {e}")))?;
+        let kind = request.kind();
+        shared.frame("out", kind, self.seq, &payload, || format!("{request:?}"));
+        // A resend repeats these bytes, with the same sequence number.
+        let bytes = encode(kind, self.seq, &payload);
+        self.send(&bytes).await?;
 
         let mut deadline = Instant::now() + ACK_TIMEOUT;
+        let mut resends = 0;
         let mut acked = false;
         let mut reply = None;
         loop {
@@ -318,16 +361,26 @@ impl Conn {
             match timeout_at(deadline, self.inbox.recv()).await {
                 Err(_) if acked => return Ok(None),
                 Err(_) => {
-                    return Err(LinkError::Broken(
-                        "the earbuds did not acknowledge a request".into(),
-                    ));
+                    if resends == MAX_RESENDS {
+                        return Err(LinkError::Broken(
+                            "the earbuds did not acknowledge a request".into(),
+                        ));
+                    }
+                    resends += 1;
+                    shared.note(format!("no ACK, sending the frame again ({resends})"));
+                    self.send(&bytes).await?;
+                    deadline = Instant::now() + ACK_TIMEOUT;
                 }
                 Ok(None) => return Err(LinkError::Broken("the control channel closed".into())),
                 Ok(Some(Inbound::Ack(seq))) if !acked => {
-                    // The next request carries the sequence number of this ACK.
-                    self.seq = seq;
-                    acked = true;
-                    deadline = Instant::now() + REPLY_TIMEOUT;
+                    if ack_matches(self.seq, seq) {
+                        // The next request carries the sequence number of this ACK.
+                        self.seq = seq;
+                        acked = true;
+                        deadline = Instant::now() + REPLY_TIMEOUT;
+                    } else {
+                        shared.note(format!("ignored a stale ACK with sequence number {seq}"));
+                    }
                 }
                 Ok(Some(Inbound::Ack(_))) => {}
                 Ok(Some(Inbound::Reply(r))) => {
@@ -354,7 +407,32 @@ fn connect_error(e: &bluer::Error) -> LinkError {
     }
 }
 
-/// ACKs every data frame at once, as the buds expect, and hands replies to the waiting request.
+/// Why the reader stopped.
+enum Ended {
+    /// The channel failed.
+    Lost(String),
+    /// The earbuds closed the channel or moved it to another transport. Not an error.
+    ByBuds(String),
+}
+
+/// What the buds' notice on `LEA_NTFY_PARAM` means for the channel, if it ends it.
+fn control_notice(reply: &Reply) -> Option<String> {
+    match reply {
+        Reply::ControlClosing => Some("the earbuds closed the control channel".into()),
+        Reply::ControlSwitch {
+            transport: Transport::Spp,
+            ..
+        } => Some("the earbuds moved the control channel; xmctl opens it again when needed".into()),
+        Reply::ControlSwitch {
+            transport: Transport::BleGatt,
+            ..
+        } => Some("the earbuds switched control to LE Audio, which xmctl does not support".into()),
+        _ => None,
+    }
+}
+
+/// ACKs the data frames at once, as the buds expect, drops repeats and hands replies to the
+/// waiting request.
 async fn read_loop(
     mut read: OwnedReadHalf,
     write: Arc<Mutex<OwnedWriteHalf>>,
@@ -363,12 +441,13 @@ async fn read_loop(
     alive: Arc<AtomicBool>,
 ) {
     let mut decoder = Decoder::new();
+    let mut inbound = InboundSeq::default();
     let mut buf = [0u8; 2048];
-    let reason = 'read: loop {
+    let ended = 'read: loop {
         let n = match read.read(&mut buf).await {
-            Ok(0) => break "the earbuds closed the control channel".to_owned(),
+            Ok(0) => break Ended::ByBuds("the earbuds closed the control channel".to_owned()),
             Ok(n) => n,
-            Err(e) => break format!("reading from the earbuds failed: {e}"),
+            Err(e) => break Ended::Lost(format!("reading from the earbuds failed: {e}")),
         };
         decoder.push(&buf[..n]);
         while let Some(frame) = decoder.next_frame() {
@@ -383,26 +462,63 @@ async fn read_loop(
                 let _ = inbox.send(Inbound::Ack(frame.seq));
                 continue;
             }
-            if let Err(e) = write.lock().await.write_all(&frame.ack()).await {
-                break 'read format!("could not acknowledge a frame: {e}");
+            let acked = frame.kind.needs_ack();
+            if acked && let Err(e) = write.lock().await.write_all(&frame.ack()).await {
+                break 'read Ended::Lost(format!("could not acknowledge a frame: {e}"));
             }
-            shared.frame("in", frame.kind, frame.seq, &frame.payload, || {
-                if frame.kind == Kind::Table1 {
-                    format!("{:?}", Reply::parse(&frame.payload))
-                } else {
-                    String::new()
-                }
-            });
-            if frame.kind != Kind::Table1 {
+            shared.frame(
+                "in",
+                frame.kind,
+                frame.seq,
+                &frame.payload,
+                || match frame.kind {
+                    Kind::Table1 => format!("{:?}", Reply::parse(&frame.payload)),
+                    Kind::Table2 => format!("{:?}", Reply::parse_table2(&frame.payload)),
+                    _ => String::new(),
+                },
+            );
+            if !acked {
                 continue;
             }
-            let reply = Reply::parse(&frame.payload);
+            // The buds send the same frame again when they miss our ACK. It was ACKed above.
+            let exempt = frame.kind == Kind::Table1 && Reply::is_protocol_info(&frame.payload);
+            if inbound.is_repeat(frame.seq, exempt) {
+                shared.note(format!(
+                    "dropped a repeated frame with sequence number {}",
+                    frame.seq
+                ));
+                continue;
+            }
+            let (reply, notification) = match frame.kind {
+                Kind::Table1 => (
+                    Reply::parse(&frame.payload),
+                    Reply::is_notification(&frame.payload),
+                ),
+                Kind::Table2 => (
+                    Reply::parse_table2(&frame.payload),
+                    Reply::is_notification_table2(&frame.payload),
+                ),
+                _ => continue,
+            };
             shared.apply(&reply);
-            if !Reply::is_notification(&frame.payload) {
+            // The buds send no wear notify. A noise control change can follow a bud being removed
+            // or inserted, so the daemon reads the wear status again.
+            if notification && matches!(reply, Reply::NcAsm(_)) {
+                shared.wearing_stale.notify_one();
+            }
+            if let Some(why) = control_notice(&reply) {
+                break 'read Ended::ByBuds(why);
+            }
+            if !notification {
                 let _ = inbox.send(Inbound::Reply(reply));
             }
         }
     };
     alive.store(false, Ordering::Release);
-    shared.link_lost(&reason);
+    match ended {
+        Ended::Lost(reason) => shared.link_lost(&reason, false),
+        Ended::ByBuds(reason) => shared.link_lost(&reason, true),
+    }
+    // Close our side too, so the buds see the channel end.
+    let _ = write.lock().await.shutdown().await;
 }

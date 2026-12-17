@@ -17,8 +17,13 @@ pub enum Kind {
     Ack,
     /// Table 1 (`DATA_MDR`), every setting xmctl uses.
     Table1,
-    /// Table 2 (`DATA_MDR_NO2`), pairing and multipoint.
+    /// `DATA_COMMON`.
+    Common,
+    /// Table 2 (`DATA_MDR_NO2`), wear status, pairing and multipoint.
     Table2,
+    /// `LARGE_DATA_MDR`.
+    Large,
+    /// Any other kind, such as the one-shot kinds 0x1C, 0x1D and 0x1E.
     Other(u8),
 }
 
@@ -28,7 +33,9 @@ impl Kind {
         match self {
             Self::Ack => 0x01,
             Self::Table1 => 0x0C,
+            Self::Common => 0x0D,
             Self::Table2 => 0x0E,
+            Self::Large => 0x2C,
             Self::Other(b) => b,
         }
     }
@@ -38,9 +45,45 @@ impl Kind {
         match b {
             0x01 => Self::Ack,
             0x0C => Self::Table1,
+            0x0D => Self::Common,
             0x0E => Self::Table2,
+            0x2C => Self::Large,
             other => Self::Other(other),
         }
+    }
+
+    /// Whether the receiver must ACK a frame of this kind. ACKs themselves and the one-shot kinds
+    /// get no ACK.
+    #[must_use]
+    pub fn needs_ack(self) -> bool {
+        matches!(
+            self,
+            Self::Table1 | Self::Common | Self::Table2 | Self::Large
+        )
+    }
+}
+
+/// Whether an ACK with sequence number `ack` answers the frame we sent with `outbound`. The ACK
+/// carries the other number; anything else is a stale ACK for an earlier send.
+#[must_use]
+pub fn ack_matches(outbound: u8, ack: u8) -> bool {
+    ack == 1 - (outbound & 1)
+}
+
+/// Remembers the sequence number of the last frame taken from the buds, so a frame they send twice
+/// is handled once. A repeat still gets its ACK.
+#[derive(Debug, Default)]
+pub struct InboundSeq {
+    last: Option<u8>,
+}
+
+impl InboundSeq {
+    /// Records `seq` and says whether the frame repeats the previous one and must be dropped.
+    /// `exempt` frames, such as the protocol-info reply, are never dropped.
+    pub fn is_repeat(&mut self, seq: u8, exempt: bool) -> bool {
+        let repeat = self.last == Some(seq);
+        self.last = Some(seq);
+        repeat && !exempt
     }
 }
 
@@ -252,6 +295,44 @@ mod tests {
         let mut d = Decoder::new();
         d.push(&wire);
         assert_eq!(d.next_frame(), Some(Err(FrameError::BadChecksum)));
+    }
+
+    #[test]
+    fn only_data_kinds_need_an_ack() {
+        for (byte, want) in [
+            (0x0C, true),
+            (0x0D, true),
+            (0x0E, true),
+            (0x2C, true),
+            (0x01, false),
+            (0x1C, false),
+            (0x1D, false),
+            (0x1E, false),
+            (0x00, false),
+        ] {
+            assert_eq!(Kind::from_byte(byte).needs_ack(), want, "kind {byte:#04x}");
+            assert_eq!(Kind::from_byte(byte).byte(), byte);
+        }
+    }
+
+    #[test]
+    fn takes_only_the_ack_with_the_other_sequence_number() {
+        assert!(ack_matches(0, 1));
+        assert!(ack_matches(1, 0));
+        // A late ACK of the previous send carries the number we are sending now.
+        assert!(!ack_matches(0, 0));
+        assert!(!ack_matches(1, 1));
+    }
+
+    #[test]
+    fn drops_a_repeated_sequence_number_unless_exempt() {
+        let mut seq = InboundSeq::default();
+        assert!(!seq.is_repeat(0, false), "the first frame is always taken");
+        assert!(seq.is_repeat(0, false));
+        assert!(!seq.is_repeat(1, false));
+        assert!(!seq.is_repeat(1, true), "the protocol-info reply is exempt");
+        assert!(!seq.is_repeat(0, false));
+        assert!(seq.is_repeat(0, false));
     }
 
     #[test]

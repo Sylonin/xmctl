@@ -31,6 +31,8 @@ pub struct Options {
 pub struct Shared {
     pub state: watch::Sender<State>,
     monitor: broadcast::Sender<Arc<MonitorLine>>,
+    /// Set by the reader on a noise control notify; the daemon then reads the wear status again.
+    pub wearing_stale: Notify,
 }
 
 impl Shared {
@@ -45,20 +47,37 @@ impl Shared {
 
     pub fn set_link(&self, link: Link, error: Option<String>) {
         self.state.send_if_modified(|s| {
-            let changed = s.link != link || s.link_error != error;
+            // A note about why the channel closed stays until the next attempt to open it.
+            let note = if link == Link::Closed {
+                s.link_note.clone()
+            } else {
+                None
+            };
+            let changed = s.link != link || s.link_error != error || s.link_note != note;
             s.link = link;
             s.link_error = error;
+            s.link_note = note;
             changed
         });
     }
 
-    pub fn link_lost(&self, reason: &str) {
-        eprintln!("control channel lost: {reason}");
-        self.note(format!("control channel lost: {reason}"));
+    /// The reader stopped. `by_buds` means the earbuds closed the channel or moved it to another
+    /// transport, which is shown as a note and not as an error.
+    pub fn link_lost(&self, reason: &str, by_buds: bool) {
+        if by_buds {
+            eprintln!("control channel closed: {reason}");
+            self.note(format!("control channel closed: {reason}"));
+        } else {
+            eprintln!("control channel lost: {reason}");
+            self.note(format!("control channel lost: {reason}"));
+        }
         self.state.send_if_modified(|s| {
             let open = s.link == Link::Open;
             if open {
                 s.link = Link::Closed;
+                if by_buds {
+                    s.link_note = Some(reason.to_owned());
+                }
             }
             open
         });
@@ -147,6 +166,7 @@ pub async fn run(options: Options) -> Result<()> {
                 ..State::empty()
             }),
             monitor: broadcast::Sender::new(256),
+            wearing_stale: Notify::new(),
         }),
         slot: Mutex::new(Slot {
             conn: None,
@@ -158,6 +178,7 @@ pub async fn run(options: Options) -> Result<()> {
     });
     tokio::spawn(daemon.clone().follow_bluez());
     tokio::spawn(daemon.clone().close_when_idle());
+    tokio::spawn(daemon.clone().refresh_wearing_on_notify());
 
     let mut terminate = signal(SignalKind::terminate())?;
     let result = loop {
@@ -455,6 +476,19 @@ impl Daemon {
                     }
                 }
                 () = self.wake.notified() => {}
+            }
+        }
+    }
+
+    /// The buds do not notify wear changes, but they change the noise mode when an earbud comes
+    /// out, so each noise control notify triggers a read of the wear status.
+    async fn refresh_wearing_on_notify(self: Arc<Self>) {
+        loop {
+            self.shared.wearing_stale.notified().await;
+            let mut slot = self.slot.lock().await;
+            if slot.conn.as_ref().is_some_and(Conn::alive) {
+                let result = slot.conn().read_wearing(&self.shared).await;
+                let _ = self.done(&mut slot, result);
             }
         }
     }

@@ -115,6 +115,10 @@ function M.status(summary)
 	elseif link == "failed" then
 		return noctalia.tr("status.failed", { error = state.link_error or "?" }), "error"
 	end
+	-- The earbuds closed the channel or moved it to a transport xmctl lacks. Not an error.
+	if state.link_note ~= nil then
+		return noctalia.tr("status.closed_note", { note = state.link_note }), "muted"
+	end
 	if state.synced_at ~= nil then
 		return noctalia.tr("status.closed_updated", { ago = M.ago(state.synced_at) }), "muted"
 	end

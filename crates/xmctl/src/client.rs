@@ -142,10 +142,20 @@ fn describe(s: &State, now: u64) -> String {
         Link::Failed => "failed",
     };
     let _ = write!(out, "Control channel: {link}");
-    if let Some(error) = &s.link_error {
-        let _ = write!(out, " ({error})");
+    // The note says the earbuds closed the channel; it is not an error.
+    if let Some(why) = s.link_error.as_ref().or(s.link_note.as_ref()) {
+        let _ = write!(out, " ({why})");
     }
     out.push('\n');
+    if let Some(worn) = s.wearing {
+        let yes_no = |worn: bool| if worn { "yes" } else { "no" };
+        let _ = writeln!(
+            out,
+            "Worn: left {}, right {}",
+            yes_no(worn.left),
+            yes_no(worn.right)
+        );
+    }
 
     let b = &s.battery;
     if b.read_at.is_some() || device.bluez_battery.is_some() {
@@ -235,5 +245,26 @@ mod tests {
              Firmware: 2.0.5\n\
              Settings read 3 min ago\n"
         );
+    }
+
+    #[test]
+    fn says_when_the_earbuds_closed_the_channel_and_who_is_worn() {
+        let mut state = State::empty();
+        state.device = Some(crate::state::Device {
+            address: "00:11:22:33:44:55".into(),
+            name: Some("WF-1000XM6".into()),
+            connected: true,
+            bluez_battery: None,
+        });
+        state.link_note = Some("the earbuds closed the control channel".into());
+        state.wearing = Some(crate::state::Worn {
+            left: true,
+            right: false,
+        });
+        let text = describe(&state, 0);
+        assert!(
+            text.contains("Control channel: closed (the earbuds closed the control channel)\n")
+        );
+        assert!(text.contains("Worn: left yes, right no\n"));
     }
 }

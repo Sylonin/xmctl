@@ -1,7 +1,7 @@
 //! The state the daemon publishes, and how replies from the buds change it.
 
 use serde::{Deserialize, Serialize};
-use xmctl_proto::{Battery, Level, NcAsm, NcAsmType, NoiseMode, Reply, Support};
+use xmctl_proto::{Battery, Level, NcAsm, NcAsmType, NoiseMode, Reply, Support, Wearing};
 
 use crate::ipc::{Change, NoiseTarget};
 
@@ -17,7 +17,14 @@ pub struct State {
     pub device: Option<Device>,
     pub link: Link,
     pub link_error: Option<String>,
+    /// Why the channel is closed when the earbuds closed it or asked for another transport. It is
+    /// not an error.
+    #[serde(default)]
+    pub link_note: Option<String>,
     pub battery: Batteries,
+    /// Which earbuds are in the ears, or `None` when unknown.
+    #[serde(default)]
+    pub wearing: Option<Worn>,
     #[serde(flatten)]
     pub settings: Settings,
     /// The last NC/ASM record, needed to build a SET.
@@ -39,7 +46,9 @@ impl State {
             device: None,
             link: Link::Closed,
             link_error: None,
+            link_note: None,
             battery: Batteries::default(),
+            wearing: None,
             settings: Settings::default(),
             record: None,
             ncasm: None,
@@ -89,6 +98,7 @@ impl State {
                 s.noise = Some(Noise::from(record));
             }
             Reply::SpeakToChat(on) => s.speak_to_chat = Some(*on),
+            Reply::Wearing(wearing) => self.wearing = wearing.map(Worn::from),
             _ => {}
         }
     }
@@ -96,9 +106,27 @@ impl State {
     /// Forgets what only holds while the buds are connected.
     pub fn forget_connection(&mut self) {
         self.battery = Batteries::default();
+        self.wearing = None;
         self.record = None;
         self.link = Link::Closed;
         self.link_error = None;
+        self.link_note = None;
+    }
+}
+
+/// Whether each earbud is in an ear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worn {
+    pub left: bool,
+    pub right: bool,
+}
+
+impl From<Wearing> for Worn {
+    fn from(w: Wearing) -> Self {
+        Self {
+            left: w.left,
+            right: w.right,
+        }
     }
 }
 
@@ -266,6 +294,24 @@ pub fn change_applied(read: NcAsm, wanted: NcAsm, change: Change) -> bool {
     }
 }
 
+/// Why the buds did not apply a change, from the wear status read after the write. `None` means
+/// no specific reason is known and the generic message applies. One worn earbud is no reason: on
+/// firmware 2.0.5 the WF-1000XM6 switches itself to Ambient Sound then, but still applies Noise
+/// Canceling when asked.
+#[must_use]
+pub fn not_applied_reason(worn: Option<Wearing>, kind: NcAsmType) -> Option<&'static str> {
+    match worn {
+        Some(w) if !w.left && !w.right => {
+            Some("the earbuds did not apply the change because no earbud is worn")
+        }
+        // Seen on firmware 2.0.5: the write is acknowledged and dropped while no earbud is worn.
+        None if kind == NcAsmType::DualNoiseAdaptation => Some(
+            "the earbuds did not apply the change; the WF-1000XM6 ignores noise control changes while no earbud is worn",
+        ),
+        Some(_) | None => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,6 +374,8 @@ mod tests {
             "device",
             "link",
             "link_error",
+            "link_note",
+            "wearing",
             "synced_at",
             "model",
             "firmware",
@@ -339,7 +387,35 @@ mod tests {
         ] {
             assert!(keys.contains(&key.to_owned()), "missing {key}");
         }
-        assert_eq!(keys.len(), 14);
+        assert_eq!(keys.len(), 16);
+    }
+
+    #[test]
+    fn a_wear_status_is_kept_until_the_buds_disconnect() {
+        let mut s = xm6();
+        s.apply(
+            &Reply::Wearing(Some(Wearing {
+                left: false,
+                right: true,
+            })),
+            0,
+        );
+        assert_eq!(
+            s.wearing,
+            Some(Worn {
+                left: false,
+                right: true
+            })
+        );
+        s.apply(&Reply::Wearing(None), 0);
+        assert_eq!(s.wearing, None);
+        s.wearing = Some(Worn {
+            left: true,
+            right: true,
+        });
+        s.link_note = Some("note".into());
+        s.forget_connection();
+        assert_eq!((s.wearing, s.link_note), (None, None));
     }
 
     #[test]
@@ -374,6 +450,20 @@ mod tests {
         xm5.kind = NcAsmType::Dual;
         xm5.auto_ambient = None;
         assert!(change_record(xm5, Change::AutoAmbient(true), &caps).is_err());
+    }
+
+    #[test]
+    fn explains_a_change_the_buds_did_not_apply_by_who_is_worn() {
+        let dna = NcAsmType::DualNoiseAdaptation;
+        let worn = |left, right| Some(Wearing { left, right });
+        let none = not_applied_reason(worn(false, false), dna).unwrap();
+        assert!(none.contains("no earbud is worn"));
+        for some in [worn(true, false), worn(false, true), worn(true, true)] {
+            assert_eq!(not_applied_reason(some, dna), None);
+        }
+        // Unknown wear status: only the XM6 hint remains.
+        assert!(not_applied_reason(None, dna).is_some());
+        assert_eq!(not_applied_reason(None, NcAsmType::Dual), None);
     }
 
     #[test]
